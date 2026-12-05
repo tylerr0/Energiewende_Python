@@ -1,1 +1,7 @@
+Daten für die Analyse
+realisierte Erzeugung, in den Zeiträumen: 1.1.2015 - 1.2.2020 ; 2.2.2020 - 1.1.2027
+realisierter Stromverbrauch, in den Zeiträumen: 1.1.2015 - 1.2.2020; 1.2.2020 - 1.1.2027
+Großhandelspreis, in den Zeiträumen: 1.1.2015 - 1.2.2020 ; 1.2.2020 - 1.3.2025 ; 2.3.2025 - 1.1.2027
+geladen am 5.12.2026 von https://www.smard.de/home/downloadcenter/download-marktdaten/
+https://cloud.th-luebeck.de/index.php/s/7RrkoGAZYEz6wMD für schnelleren Download
 

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+Energiewende_Python_Daten/
+.idea/
+.vscode/
