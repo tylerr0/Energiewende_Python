@@ -1,1 +1,9 @@
-
+pandas
+numpy
+matplotlib
+seaborn
+customtkinter
+scikit-learn
+tabulate
+openpyxl
+flake8
