@@ -1,0 +1,85 @@
+# Gestaltung "Stromzeitung": Papierton, Tinte, Signalgelb.
+# Schriften liegen lokal unter static/fonts (SIL Open Font License),
+# damit keine Anfrage an Google Fonts nötig ist (Datenschutz, offline).
+[theme]
+base = "light"
+primaryColor = "#16150f"
+backgroundColor = "#f3efe6"
+secondaryBackgroundColor = "#e9e3d5"
+textColor = "#16150f"
+linkColor = "#1757ac"
+borderColor = "#cfc7b4"
+font = "IBM Plex Sans, sans-serif"
+headingFont = "Fraunces, Georgia, serif"
+codeFont = "IBM Plex Mono, monospace"
+baseRadius = "none"
+showSidebarBorder = true
+
+[[theme.fontFaces]]
+family = "Fraunces"
+url = "app/static/fonts/fraunces-latin-400-normal.woff2"
+weight = 400
+style = "normal"
+
+[[theme.fontFaces]]
+family = "Fraunces"
+url = "app/static/fonts/fraunces-latin-600-normal.woff2"
+weight = 600
+style = "normal"
+
+[[theme.fontFaces]]
+family = "Fraunces"
+url = "app/static/fonts/fraunces-latin-800-normal.woff2"
+weight = 800
+style = "normal"
+
+[[theme.fontFaces]]
+family = "Fraunces"
+url = "app/static/fonts/fraunces-latin-600-italic.woff2"
+weight = 600
+style = "italic"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/ibm-plex-sans-latin-400-normal.woff2"
+weight = 400
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/ibm-plex-sans-latin-500-normal.woff2"
+weight = 500
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/ibm-plex-sans-latin-600-normal.woff2"
+weight = 600
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-400-normal.woff2"
+weight = 400
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-500-normal.woff2"
+weight = 500
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-600-normal.woff2"
+weight = 600
+style = "normal"
+
+[server]
+enableStaticServing = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"

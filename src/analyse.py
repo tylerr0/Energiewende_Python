@@ -1,1 +1,0 @@
-#statistiken, tabellen usw erstellen

@@ -1,5 +1,27 @@
+# Python
 __pycache__/
 *.pyc
-Energiewende_Python_Daten/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtuelle Umgebung
+.venv/
+venv/
+
+# Editor
 .idea/
 .vscode/
+
+# Lokale Daten (nicht im Repo, siehe README)
+Energiewende_Python_Daten/
+data/raw/*.csv
+data/processed/*
+!data/processed/.gitkeep
+
+# Laufzeit
+logs/
+exports/
+
+# Automatisch von SMARD abgerufene Daten
+data/smard_live/
