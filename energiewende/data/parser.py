@@ -1,10 +1,7 @@
 """Dateityp, Zeitraum und Spaltennamen von SMARD-CSVs erkennen.
 
-Hier steckt das Pflichtkonstrukt **Regex**: Aus Dateinamen wie
-``Realisierte_Erzeugung_201501010000_202002010000_Viertelstunde.csv``
-werden Kategorie, Zeitraum und Auflösung gelesen, und lange Spaltennamen
-wie ``Photovoltaik [MWh] Originalauflösungen`` werden auf kurze interne
-Namen wie ``solar`` gebracht.
+Pflichtkonstrukt **Regex**: wertet Dateinamen aus und kürzt Spaltennamen,
+z. B. ``Photovoltaik [MWh] Originalauflösungen`` zu ``solar``.
 
 Verantwortlich: Rolle 1 (Daten)
 """
@@ -58,28 +55,13 @@ def _parse_timestamp(text: str) -> datetime:
 
 
 def clean_column_name(name: str) -> str:
-    """Entfernt Einheit und Auflösungs-Zusatz aus einem SMARD-Spaltennamen.
-
-    Args:
-        name: Originaler Spaltenname, z. B.
-            ``"Photovoltaik [MWh] Originalauflösungen"``.
-
-    Returns:
-        Bereinigter Name, z. B. ``"Photovoltaik"``.
-    """
+    """Entfernt Einheit und Auflösungs-Zusatz aus einem SMARD-Spaltennamen."""
     without_unit = _UNIT_PATTERN.sub("", name)
     return _SUFFIX_PATTERN.sub("", without_unit).strip()
 
 
 def detect_category_from_header(columns: list[str]) -> str | None:
-    """Erkennt die Kategorie anhand typischer Spaltennamen.
-
-    Args:
-        columns: Spaltennamen der Kopfzeile.
-
-    Returns:
-        Kategorie oder ``None``, wenn keine passende Spalte vorkommt.
-    """
+    """Erkennt die Kategorie anhand typischer Spaltennamen."""
     cleaned = {clean_column_name(column) for column in columns}
     matches = [
         category
@@ -92,23 +74,7 @@ def detect_category_from_header(columns: list[str]) -> str | None:
 def detect_file_type(
     path: Path, columns: list[str] | None = None
 ) -> FileInfo:
-    """Erkennt Kategorie, Zeitraum und Auflösung einer SMARD-Datei.
-
-    Zuerst wird der Dateiname per Regex ausgewertet. Ist die Kategorie dort
-    nicht erkennbar (z. B. weil die Datei umbenannt wurde), entscheidet die
-    Kopfzeile.
-
-    Args:
-        path: Pfad zur CSV-Datei.
-        columns: Optional die Spaltennamen der Kopfzeile.
-
-    Returns:
-        Erkannte Dateiinformationen.
-
-    Raises:
-        InvalidFormatError: Weder Dateiname noch Kopfzeile passen zu einer
-            bekannten SMARD-Kategorie.
-    """
+    """Erkennt Kategorie, Zeitraum und Auflösung einer SMARD-Datei."""
     name = Path(path).name
     category = next(
         (
@@ -141,22 +107,7 @@ def detect_file_type(
 
 
 def normalize_columns(columns: list[str], category: str) -> dict[str, str]:
-    """Ordnet SMARD-Spaltennamen den internen snake_case-Namen zu.
-
-    Spalten, die das Projekt nicht braucht (z. B. Preise der Nachbarländer),
-    tauchen im Ergebnis nicht auf und werden später verworfen.
-
-    Args:
-        columns: Originale Spaltennamen der Kopfzeile.
-        category: Erkannte Kategorie der Datei.
-
-    Returns:
-        Zuordnung ``{originaler Name: interner Name}``.
-
-    Raises:
-        InvalidFormatError: Zeitspalten oder alle Messspalten fehlen. Das
-            passiert typischerweise bei falschem Trennzeichen.
-    """
+    """Ordnet SMARD-Spaltennamen den internen snake_case-Namen zu."""
     mapping = {**config.TIME_COLUMNS, **config.COLUMN_MAPS[category]}
     renamed = {
         column: mapping[clean_column_name(column)]

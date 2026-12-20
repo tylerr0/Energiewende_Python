@@ -1,24 +1,8 @@
 """Daten direkt von SMARD.de abrufen und lokal speichern.
 
-SMARD stellt dieselben Daten wie im Downloadcenter auch als JSON bereit,
-ohne Anmeldung und unter derselben Lizenz (CC BY 4.0). Je Zeitreihe gibt
-es eine Indexdatei mit den Startzeitpunkten aller Wochenblöcke und je
-Woche eine Datei mit den Stundenwerten::
-
-    /chart_data/{filter}/{region}/index_{aufloesung}.json
-    /chart_data/{filter}/{region}/{filter}_{region}_{aufloesung}_{zeit}.json
-
-Erzeugung und Verbrauch werden viertelstündlich abgerufen, Preise
-stündlich (siehe ``config.SMARD_RESOLUTION``).
-
-Dieses Modul lädt die Wochenblöcke parallel, speichert sie in einem
-Zwischenspeicher und schreibt daraus CSV-Dateien im Format des
-Downloadcenters. Dadurch verarbeiten Loader, Parser und Cleaner die
-abgerufenen Daten genauso wie einen manuellen Download.
-
-Beim ersten Abruf werden alle Wochen seit ``SMARD_START_YEAR`` geladen
-(einige Minuten). Danach lädt jede Aktualisierung nur die beiden
-neuesten Wochen je Zeitreihe neu (wenige Sekunden).
+Lädt die Wochenblöcke (JSON) parallel in einen Zwischenspeicher und
+schreibt daraus CSV-Dateien im Format des Downloadcenters. Nach dem
+ersten Abruf werden nur die neuesten Wochen neu geladen.
 
 Verantwortlich: Rolle 1 (Daten)
 """
@@ -55,15 +39,7 @@ Progress = Callable[[int, int], None]
 
 @dataclass
 class UpdateResult:
-    """Ergebnis einer Aktualisierung.
-
-    Attributes:
-        files: Geschriebene CSV-Dateien.
-        downloads: Anzahl tatsächlich geladener Wochenblöcke.
-        last: Letzter Zeitpunkt mit Erzeugungsdaten (UTC) oder ``None``.
-        seconds: Dauer der Aktualisierung.
-        missing: Zeitreihen, die SMARD nicht liefern konnte.
-    """
+    """Ergebnis einer Aktualisierung."""
 
     files: list[Path] = field(default_factory=list)
     downloads: int = 0
@@ -82,19 +58,7 @@ def _session() -> requests.Session:
 
 
 def fetch_json(url: str) -> dict | None:
-    """Lädt eine JSON-Datei von SMARD.
-
-    Args:
-        url: Vollständige Adresse.
-
-    Returns:
-        Inhalt als Dictionary oder ``None``, wenn SMARD für diese
-        Kombination keine Daten hat (HTTP 404).
-
-    Raises:
-        SmardConnectionError: Keine Verbindung, Zeitüberschreitung oder
-            unerwartete Antwort.
-    """
+    """Lädt eine JSON-Datei von SMARD."""
     try:
         response = _session().get(url, timeout=config.SMARD_TIMEOUT)
         if response.status_code == 404:
@@ -127,11 +91,7 @@ def chunk_url(filter_id: int, region: str, resolution: str,
 
 def available_weeks(filter_id: int, region: str, resolution: str,
                     start_year: int) -> list[int]:
-    """Startzeitpunkte (ms seit 1970, UTC) aller Wochen ab ``start_year``.
-
-    Returns:
-        Sortierte Liste, leer wenn SMARD die Zeitreihe nicht kennt.
-    """
+    """Startzeitpunkte (ms seit 1970, UTC) aller Wochen ab ``start_year``."""
     index = fetch_json(index_url(filter_id, region, resolution))
     if index is None:
         return []
@@ -145,19 +105,7 @@ def available_weeks(filter_id: int, region: str, resolution: str,
 def load_week(filter_id: int, region: str, resolution: str,
               timestamp: int, cache_dir: Path,
               refresh: bool) -> tuple[list, bool]:
-    """Liefert einen Wochenblock aus dem Zwischenspeicher oder von SMARD.
-
-    Args:
-        filter_id: SMARD-Filter, z. B. 4068 für Photovoltaik.
-        region: z. B. ``"DE"``.
-        resolution: ``"quarterhour"`` oder ``"hour"``.
-        timestamp: Wochenbeginn in ms (aus der Indexdatei).
-        cache_dir: Ordner für die JSON-Dateien.
-        refresh: ``True`` lädt neu, auch wenn die Datei schon da ist.
-
-    Returns:
-        Liste von ``[ms, Wert]``-Paaren und ob geladen wurde.
-    """
+    """Liefert einen Wochenblock aus dem Zwischenspeicher oder von SMARD."""
     path = cache_dir / f"{filter_id}_{region}_{resolution}_{timestamp}.json"
     if path.exists() and not refresh:
         with open(path, encoding="utf-8") as handle:
@@ -177,18 +125,7 @@ def _german(value: float) -> str:
 
 def to_smard_frame(series: dict[str, pd.Series], unit: str,
                    step: timedelta) -> pd.DataFrame:
-    """Baut aus Zeitreihen eine Tabelle im Format des Downloadcenters.
-
-    Args:
-        series: Spaltenname -> Werte mit Index in ms (UTC).
-        unit: Einheit für die Spaltenüberschrift, z. B. ``"MWh"``.
-        step: Länge eines Werts (15 Minuten oder 1 Stunde).
-
-    Returns:
-        Tabelle mit ``Datum von``, ``Datum bis`` (deutsche Ortszeit) und
-        einer Spalte je Zeitreihe als Text. Fehlende Werte sind ``-``.
-        Stunden ohne einen einzigen Wert (z. B. die Zukunft) fehlen.
-    """
+    """Baut aus Zeitreihen eine Tabelle im Format des Downloadcenters."""
     values = pd.DataFrame(series).sort_index().dropna(how="all")
     start = pd.to_datetime(values.index, unit="ms", utc=True)
     local = start.tz_convert(config.LOCAL_TIMEZONE)
@@ -208,11 +145,7 @@ def to_smard_frame(series: dict[str, pd.Series], unit: str,
 
 def write_csv(category: str, frame: pd.DataFrame, target: Path,
               suffix: str) -> Path:
-    """Schreibt eine Kategorie als CSV.
-
-    Der Dateiname folgt dem Downloadcenter, z. B.
-    ``Realisierte_Erzeugung_201501010000_202612091300_Viertelstunde.csv``.
-    """
+    """Schreibt eine Kategorie als CSV."""
     prefix = config.SMARD_FILE_PREFIX[category]
     first = pd.to_datetime(frame["Datum von"].iloc[0],
                            format=config.DATE_FORMAT)
@@ -235,12 +168,7 @@ def _swap_in(category: str, new: Path, target: Path) -> Path:
 
 
 def _plan(start_year: int) -> tuple[list[tuple], list[str]]:
-    """Ermittelt alle Wochenblöcke, die geladen werden müssen.
-
-    Returns:
-        Aufgaben ``(Kategorie, Name, Filter, Region, Auflösung, ms,
-        neu laden)`` und die Namen der Zeitreihen ohne Daten.
-    """
+    """Ermittelt alle Wochenblöcke, die geladen werden müssen."""
     tasks, missing = [], []
     for category, entries in config.SMARD_SERIES.items():
         resolution = config.SMARD_RESOLUTION[category]
@@ -257,21 +185,7 @@ def _plan(start_year: int) -> tuple[list[tuple], list[str]]:
 
 def update(target: Path | None = None, start_year: int | None = None,
            progress: Progress | None = None) -> UpdateResult:
-    """Aktualisiert die lokalen SMARD-Daten.
-
-    Args:
-        target: Zielordner, Standard ``config.SMARD_LIVE_DIR``.
-        start_year: Erstes Jahr, Standard ``config.SMARD_START_YEAR``.
-        progress: Wird nach jedem Wochenblock mit ``(fertig, gesamt)``
-            aufgerufen, z. B. für einen Fortschrittsbalken.
-
-    Returns:
-        Zusammenfassung der Aktualisierung.
-
-    Raises:
-        SmardConnectionError: SMARD ist nicht erreichbar. Bereits
-            gespeicherte Daten bleiben dann unverändert erhalten.
-    """
+    """Aktualisiert die lokalen SMARD-Daten."""
     began = time.perf_counter()
     target = Path(target or config.SMARD_LIVE_DIR)
     cache = target / CACHE_DIR
@@ -341,8 +255,7 @@ def last_update(target: Path | None = None) -> datetime | None:
 
 def needs_update(target: Path | None = None,
                  interval: int | None = None) -> bool:
-    """``True``, wenn die letzte Aktualisierung länger her ist als
-    ``interval`` Sekunden (Standard ``SMARD_UPDATE_INTERVAL``)."""
+    """``True``, wenn der letzte Abruf länger als ``interval`` s her ist."""
     updated = last_update(target)
     if updated is None:
         return True

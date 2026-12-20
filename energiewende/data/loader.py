@@ -1,9 +1,7 @@
 """SMARD-CSV-Dateien chunkweise einlesen und zusammenführen.
 
-Hier steckt das Pflichtkonstrukt **Generator**: ``iter_chunks()`` liest
-eine Datei nicht auf einmal, sondern liefert sie stückweise mit ``yield``
-aus. So kann die GUI nach jedem Chunk den Fortschrittsbalken bewegen, und
-der Speicherbedarf bleibt auch bei über 400.000 Zeilen je Datei klein.
+Pflichtkonstrukt **Generator**: ``iter_chunks()`` liefert eine Datei
+stückweise mit ``yield``, das spart Speicher und zeigt den Fortschritt.
 
 Verantwortlich: Rolle 1 (Daten)
 """
@@ -30,17 +28,7 @@ _READ_ERRORS = (OSError, UnicodeDecodeError)
 
 
 def read_header(path: Path) -> list[str]:
-    """Liest nur die Kopfzeile einer CSV-Datei.
-
-    Args:
-        path: Pfad zur Datei.
-
-    Returns:
-        Liste der Spaltennamen.
-
-    Raises:
-        DataImportError: Datei fehlt, ist nicht lesbar oder leer.
-    """
+    """Liest nur die Kopfzeile einer CSV-Datei."""
     try:
         with open(path, encoding=config.CSV_SETTINGS["encoding"]) as handle:
             first_line = handle.readline()
@@ -54,12 +42,7 @@ def read_header(path: Path) -> list[str]:
 
 
 def count_rows(path: Path) -> int:
-    """Zählt die Datenzeilen einer Datei (ohne Kopfzeile).
-
-    Wird für einen ehrlichen Fortschrittsbalken gebraucht. Die
-    Generator-Expression liest die Datei zeilenweise, ohne sie komplett in
-    den Speicher zu laden.
-    """
+    """Zählt die Datenzeilen einer Datei (ohne Kopfzeile)."""
     try:
         with open(path, encoding=config.CSV_SETTINGS["encoding"]) as handle:
             return max(sum(1 for _ in handle) - 1, 0)
@@ -74,21 +57,7 @@ def iter_chunks(
     columns: dict[str, str],
     chunksize: int = config.CHUNK_SIZE,
 ) -> Iterator[pd.DataFrame]:
-    """Liefert eine SMARD-CSV stückweise als DataFrames (Generator).
-
-    Args:
-        path: Pfad zur CSV-Datei.
-        columns: Zuordnung ``{SMARD-Spaltenname: interner Name}``; nur
-            diese Spalten werden gelesen.
-        chunksize: Zeilen pro Chunk.
-
-    Yields:
-        DataFrames mit internen Spaltennamen, Werte noch als Text.
-
-    Raises:
-        DataImportError: Datei nicht lesbar.
-        InvalidFormatError: Zeilen passen nicht zur Kopfzeile.
-    """
+    """Liefert eine SMARD-CSV stückweise als DataFrames (Generator)."""
     if chunksize <= 0:
         raise ValueError("chunksize muss größer als 0 sein")
     try:
@@ -114,12 +83,7 @@ def iter_chunks(
 
 
 def inspect_file(path: Path) -> tuple[FileInfo, dict[str, str]]:
-    """Erkennt Dateityp und Spaltenzuordnung, ohne Daten zu laden.
-
-    Raises:
-        DataImportError: Datei nicht lesbar oder leer.
-        InvalidFormatError: Kein SMARD-Format.
-    """
+    """Erkennt Dateityp und Spaltenzuordnung, ohne Daten zu laden."""
     header = read_header(path)
     info = detect_file_type(Path(path), header)
     return info, normalize_columns(header, info.category)
@@ -130,21 +94,7 @@ def load_file(
     chunksize: int = config.CHUNK_SIZE,
     on_chunk: Callable[[int], None] | None = None,
 ) -> tuple[pd.DataFrame, FileInfo, int]:
-    """Lädt und bereinigt eine einzelne SMARD-Datei.
-
-    Args:
-        path: Pfad zur CSV-Datei.
-        chunksize: Zeilen pro Chunk.
-        on_chunk: Wird nach jedem Chunk mit der Zeilenzahl aufgerufen.
-
-    Returns:
-        Tupel aus bereinigtem DataFrame, Dateiinformationen und Anzahl
-        fehlender Werte.
-
-    Raises:
-        DataImportError: Datei nicht lesbar oder ohne Datenzeilen.
-        InvalidFormatError: Kein SMARD-Format.
-    """
+    """Lädt und bereinigt eine einzelne SMARD-Datei."""
     info, columns = inspect_file(path)
     chunks = []
     for chunk in iter_chunks(path, columns, chunksize):
@@ -165,11 +115,7 @@ def load_file(
 
 
 def _merge_categories(frames: dict[str, list[pd.DataFrame]]) -> pd.DataFrame:
-    """Führt Dateien je Kategorie zusammen und verbindet die Kategorien.
-
-    Überlappende Zeiträume (z. B. derselbe Tag in zwei Jahresdateien)
-    werden über doppelte Zeitstempel entfernt.
-    """
+    """Führt Dateien je Kategorie zusammen und verbindet die Kategorien."""
     per_category = []
     for category_frames in frames.values():
         combined = pd.concat(category_frames).sort_index()
@@ -184,8 +130,7 @@ def _merge_categories(frames: dict[str, list[pd.DataFrame]]) -> pd.DataFrame:
 def _count_all_rows(
     paths: list[Path],
 ) -> tuple[dict[Path, int], dict[Path, str]]:
-    """Zählt die Zeilen aller Dateien; nicht lesbare Dateien kommen in
-    die zweite Rückgabe (Pfad -> Fehlermeldung)."""
+    """Zählt die Zeilen je Datei und sammelt nicht lesbare Dateien."""
     row_counts: dict[Path, int] = {}
     skipped: dict[Path, str] = {}
     for path in paths:
@@ -201,23 +146,7 @@ def load_files(
     chunksize: int = config.CHUNK_SIZE,
     on_progress: ProgressCallback | None = None,
 ) -> tuple[pd.DataFrame, DatasetInfo]:
-    """Lädt mehrere SMARD-Dateien und führt sie zu einem DataFrame zusammen.
-
-    Fehlerhafte Dateien werden übersprungen und in
-    ``DatasetInfo.skipped`` gemeldet, die übrigen werden weiter geladen.
-
-    Args:
-        paths: Pfade zu den CSV-Dateien.
-        chunksize: Zeilen pro Chunk.
-        on_progress: Rückmeldung für den Fortschrittsbalken.
-
-    Returns:
-        Tupel aus zentralem DataFrame (Wide-Format, UTC-Index, inklusive
-        abgeleiteter Spalten) und Metadaten.
-
-    Raises:
-        DataImportError: Keine einzige Datei konnte geladen werden.
-    """
+    """Lädt mehrere SMARD-Dateien und führt sie zu einem DataFrame zusammen."""
     started = time.perf_counter()
     paths = [Path(path) for path in paths]
     if not paths:
