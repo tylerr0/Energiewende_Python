@@ -1,7 +1,8 @@
-"""SMARD-CSV-Dateien chunkweise einlesen und zusammenführen.
+"""SMARD-CSV-Dateien stückweise einlesen und zusammenführen.
 
-Pflichtkonstrukt **Generator**: ``iter_chunks()`` liefert eine Datei
-stückweise mit ``yield``, das spart Speicher und zeigt den Fortschritt.
+Pflichtkonstrukt **Generator**: ``iter_chunks()`` liefert eine Datei mit
+``yield`` in Stücken aus. So bewegt sich der Fortschrittsbalken, und der
+Speicherbedarf bleibt auch bei über 400.000 Zeilen je Datei klein.
 
 Verantwortlich: Rolle 1 (Daten)
 """
@@ -21,65 +22,61 @@ from energiewende.data.parser import detect_file_type, normalize_columns
 
 logger = logging.getLogger(__name__)
 
-# Rückmeldung an die GUI: Fortschritt 0..1 und ein kurzer Statustext
-ProgressCallback = Callable[[float, str], None]
-
+ProgressCallback = Callable[[float, str], None]  # Anteil 0..1, Statustext
 _READ_ERRORS = (OSError, UnicodeDecodeError)
 
 
+def _open(path: Path):
+    """Öffnet eine CSV mit der SMARD-Kodierung."""
+    return open(path, encoding=config.CSV_SETTINGS["encoding"])
+
+
+def _unreadable(path: Path, err: Exception) -> DataImportError:
+    """Einheitliche Meldung für nicht lesbare Dateien."""
+    return DataImportError(f"„{Path(path).name}“ kann nicht gelesen "
+                           f"werden: {err}")
+
+
 def read_header(path: Path) -> list[str]:
-    """Liest nur die Kopfzeile einer CSV-Datei."""
+    """Liest nur die Kopfzeile und gibt die Spaltennamen zurück."""
     try:
-        with open(path, encoding=config.CSV_SETTINGS["encoding"]) as handle:
+        with _open(path) as handle:
             first_line = handle.readline()
     except _READ_ERRORS as err:
-        raise DataImportError(
-            f"„{Path(path).name}“ kann nicht gelesen werden: {err}"
-        ) from err
+        raise _unreadable(path, err) from err
     if not first_line.strip():
         raise DataImportError(f"„{Path(path).name}“ ist leer.")
     return [name.strip() for name in first_line.rstrip("\r\n").split(";")]
 
 
 def count_rows(path: Path) -> int:
-    """Zählt die Datenzeilen einer Datei (ohne Kopfzeile)."""
+    """Zählt die Datenzeilen (ohne Kopfzeile) für den Fortschrittsbalken."""
     try:
-        with open(path, encoding=config.CSV_SETTINGS["encoding"]) as handle:
+        with _open(path) as handle:
             return max(sum(1 for _ in handle) - 1, 0)
     except _READ_ERRORS as err:
-        raise DataImportError(
-            f"„{Path(path).name}“ kann nicht gelesen werden: {err}"
-        ) from err
+        raise _unreadable(path, err) from err
 
 
-def iter_chunks(
-    path: Path,
-    columns: dict[str, str],
-    chunksize: int = config.CHUNK_SIZE,
-) -> Iterator[pd.DataFrame]:
-    """Liefert eine SMARD-CSV stückweise als DataFrames (Generator)."""
+def iter_chunks(path: Path, columns: dict[str, str],
+                chunksize: int = config.CHUNK_SIZE) -> Iterator[pd.DataFrame]:
+    """Generator: liefert die Datei stückweise mit internen Spaltennamen."""
     if chunksize <= 0:
         raise ValueError("chunksize muss größer als 0 sein")
     try:
-        with open(path, encoding=config.CSV_SETTINGS["encoding"]) as handle:
+        with _open(path) as handle:
             reader = pd.read_csv(
-                handle,
-                sep=config.CSV_SETTINGS["sep"],
+                handle, sep=config.CSV_SETTINGS["sep"],
                 dtype=config.CSV_SETTINGS["dtype"],
                 keep_default_na=config.CSV_SETTINGS["keep_default_na"],
-                usecols=list(columns),
-                chunksize=chunksize,
-            )
+                usecols=list(columns), chunksize=chunksize)
             for chunk in reader:
                 yield chunk.rename(columns=columns)
     except pd.errors.ParserError as err:
-        raise InvalidFormatError(
-            f"„{Path(path).name}“ hat ein ungültiges CSV-Format: {err}"
-        ) from err
+        raise InvalidFormatError(f"„{Path(path).name}“ hat ein ungültiges "
+                                 f"CSV-Format: {err}") from err
     except _READ_ERRORS as err:
-        raise DataImportError(
-            f"„{Path(path).name}“ kann nicht gelesen werden: {err}"
-        ) from err
+        raise _unreadable(path, err) from err
 
 
 def inspect_file(path: Path) -> tuple[FileInfo, dict[str, str]]:
@@ -89,50 +86,38 @@ def inspect_file(path: Path) -> tuple[FileInfo, dict[str, str]]:
     return info, normalize_columns(header, info.category)
 
 
-def load_file(
-    path: Path,
-    chunksize: int = config.CHUNK_SIZE,
-    on_chunk: Callable[[int], None] | None = None,
-) -> tuple[pd.DataFrame, FileInfo, int]:
-    """Lädt und bereinigt eine einzelne SMARD-Datei."""
+def load_file(path: Path, chunksize: int = config.CHUNK_SIZE,
+              on_chunk: Callable[[int], None] | None = None,
+              ) -> tuple[pd.DataFrame, FileInfo, int]:
+    """Lädt und bereinigt eine Datei; gibt Daten, Infos und Lücken zurück."""
     info, columns = inspect_file(path)
     chunks = []
     for chunk in iter_chunks(path, columns, chunksize):
         chunks.append(chunk)
         if on_chunk is not None:
             on_chunk(len(chunk))
-    if not chunks or sum(len(chunk) for chunk in chunks) == 0:
+    if sum(len(chunk) for chunk in chunks) == 0:
         raise DataImportError(f"„{Path(path).name}“ enthält keine Daten.")
     data, missing = clean(pd.concat(chunks, ignore_index=True),
                           info.category)
-    logger.info(
-        "%s geladen: %d Zeilen (%s)",
-        Path(path).name,
-        len(data),
-        config.CATEGORY_LABELS[info.category],
-    )
+    logger.info("%s geladen: %d Zeilen", Path(path).name, len(data))
     return data, info, missing
 
 
 def _merge_categories(frames: dict[str, list[pd.DataFrame]]) -> pd.DataFrame:
-    """Führt Dateien je Kategorie zusammen und verbindet die Kategorien."""
-    per_category = []
+    """Verbindet die Dateien je Kategorie und dann alle Kategorien."""
+    merged = None
     for category_frames in frames.values():
         combined = pd.concat(category_frames).sort_index()
         combined = combined[~combined.index.duplicated(keep="first")]
-        per_category.append(combined)
-    merged = per_category[0]
-    for other in per_category[1:]:
-        merged = merged.join(other, how="outer")
+        merged = combined if merged is None else merged.join(combined,
+                                                             how="outer")
     return merged.sort_index()
 
 
-def _count_all_rows(
-    paths: list[Path],
-) -> tuple[dict[Path, int], dict[Path, str]]:
-    """Zählt die Zeilen je Datei und sammelt nicht lesbare Dateien."""
-    row_counts: dict[Path, int] = {}
-    skipped: dict[Path, str] = {}
+def _count_all_rows(paths: list[Path]) -> tuple[dict, dict[Path, str]]:
+    """Zeilen je Datei; nicht lesbare Dateien landen mit Meldung im 2. Wert."""
+    row_counts, skipped = {}, {}
     for path in paths:
         try:
             row_counts[path] = count_rows(path)
@@ -141,20 +126,17 @@ def _count_all_rows(
     return row_counts, skipped
 
 
-def load_files(
-    paths: Iterable[Path],
-    chunksize: int = config.CHUNK_SIZE,
-    on_progress: ProgressCallback | None = None,
-) -> tuple[pd.DataFrame, DatasetInfo]:
-    """Lädt mehrere SMARD-Dateien und führt sie zu einem DataFrame zusammen."""
+def load_files(paths: Iterable[Path], chunksize: int = config.CHUNK_SIZE,
+               on_progress: ProgressCallback | None = None,
+               ) -> tuple[pd.DataFrame, DatasetInfo]:
+    """Lädt mehrere Dateien zu einem DataFrame; fehlerhafte werden
+    übersprungen und in ``DatasetInfo.skipped`` gemeldet."""
     started = time.perf_counter()
     paths = [Path(path) for path in paths]
     if not paths:
         raise DataImportError("Es wurden keine Dateien ausgewählt.")
-
     row_counts, skipped = _count_all_rows(paths)
-    total_rows = max(sum(row_counts.values()), 1)
-    done = 0
+    total_rows, done = max(sum(row_counts.values()), 1), 0
 
     def report_chunk(rows: int) -> None:
         nonlocal done
@@ -163,8 +145,7 @@ def load_files(
             on_progress(min(done / total_rows, 1.0), f"{done:,} Zeilen")
 
     frames: dict[str, list[pd.DataFrame]] = {}
-    loaded: list[Path] = []
-    missing_total = 0
+    loaded, missing_total = [], 0
     for path in row_counts:
         try:
             data, info, missing = load_file(path, chunksize, report_chunk)
@@ -175,27 +156,22 @@ def load_files(
         frames.setdefault(info.category, []).append(data)
         loaded.append(path)
         missing_total += missing
-
     if not frames:
         details = "\n".join(skipped.values())
         raise DataImportError(f"Keine Datei konnte geladen werden.\n{details}")
 
     merged = add_derived_columns(_merge_categories(frames))
-    seconds = time.perf_counter() - started
     info = DatasetInfo(
-        files=loaded,
-        rows=len(merged),
+        files=loaded, rows=len(merged),
         first=merged.index.min().to_pydatetime(),
         last=merged.index.max().to_pydatetime(),
         missing_values=missing_total,
-        load_seconds=seconds,
-        skipped=skipped,
-    )
-    logger.info("%d Dateien, %d Zeilen in %.1f s geladen",
-                len(loaded), len(merged), seconds)
+        load_seconds=time.perf_counter() - started, skipped=skipped)
+    logger.info("%d Dateien, %d Zeilen in %.1f s geladen", len(loaded),
+                len(merged), info.load_seconds)
     return merged, info
 
 
 def find_csv_files(directory: Path) -> list[Path]:
-    """Sucht alle CSV-Dateien in einem Ordner (alphabetisch sortiert)."""
+    """Alle CSV-Dateien eines Ordners, alphabetisch sortiert."""
     return sorted(Path(directory).glob("*.csv"))

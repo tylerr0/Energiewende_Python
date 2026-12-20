@@ -1,8 +1,10 @@
-"""Daten direkt von SMARD.de abrufen und lokal speichern.
+"""Daten direkt von SMARD.de abrufen (JSON, CC BY 4.0) und lokal speichern.
 
-Lädt die Wochenblöcke (JSON) parallel in einen Zwischenspeicher und
-schreibt daraus CSV-Dateien im Format des Downloadcenters. Nach dem
-ersten Abruf werden nur die neuesten Wochen neu geladen.
+Je Zeitreihe gibt es eine Indexdatei mit allen Wochenblöcken und je Woche
+eine JSON-Datei. Die Blöcke werden parallel geladen, zwischengespeichert
+und als CSV im Format des Downloadcenters geschrieben, damit Loader,
+Parser und Cleaner sie wie einen manuellen Download verarbeiten. Nach dem
+ersten Abruf werden nur noch die neuesten Wochen nachgeladen.
 
 Verantwortlich: Rolle 1 (Daten)
 """
@@ -25,15 +27,12 @@ from energiewende.data.exceptions import SmardConnectionError
 
 logger = logging.getLogger(__name__)
 
-STATUS_FILE = "stand.json"
-CACHE_DIR = "cache"
-STAGING_DIR = "neu"           # hier entstehen neue Dateien bis zum Tausch
+STATUS_FILE, CACHE_DIR, STAGING_DIR = "stand.json", "cache", "neu"
 # Länge eines Werts und Kennung im Dateinamen des Downloadcenters
 STEPS = {"quarterhour": (timedelta(minutes=15), "Viertelstunde"),
          "hour": (timedelta(hours=1), "Stunde")}
-REFRESH_LATEST = 2            # so viele neueste Wochen immer neu laden
+REFRESH_LATEST = 2  # so viele neueste Wochen immer neu laden
 _thread_local = threading.local()
-
 Progress = Callable[[int, int], None]
 
 
@@ -42,23 +41,23 @@ class UpdateResult:
     """Ergebnis einer Aktualisierung."""
 
     files: list[Path] = field(default_factory=list)
-    downloads: int = 0
-    last: pd.Timestamp | None = None
+    downloads: int = 0  # tatsächlich geladene Wochenblöcke
+    last: pd.Timestamp | None = None  # letzter Erzeugungswert (UTC)
     seconds: float = 0.0
     missing: list[str] = field(default_factory=list)
 
 
 def _session() -> requests.Session:
-    """Eine HTTP-Sitzung je Thread (Verbindungen werden wiederverwendet)."""
+    """Eine wiederverwendete HTTP-Sitzung je Thread."""
     if not hasattr(_thread_local, "session"):
-        session = requests.Session()
-        session.headers["User-Agent"] = f"{config.APP_NAME} (Uniprojekt)"
-        _thread_local.session = session
+        _thread_local.session = requests.Session()
+        _thread_local.session.headers["User-Agent"] = (
+            f"{config.APP_NAME} (Uniprojekt)")
     return _thread_local.session
 
 
 def fetch_json(url: str) -> dict | None:
-    """Lädt eine JSON-Datei von SMARD."""
+    """Lädt eine JSON-Datei; ``None`` bei HTTP 404 (keine Daten)."""
     try:
         response = _session().get(url, timeout=config.SMARD_TIMEOUT)
         if response.status_code == 404:
@@ -68,91 +67,72 @@ def fetch_json(url: str) -> dict | None:
     except requests.RequestException as err:
         raise SmardConnectionError(
             "SMARD.de ist gerade nicht erreichbar. Besteht eine "
-            f"Internetverbindung? ({type(err).__name__})"
-        ) from err
+            f"Internetverbindung? ({type(err).__name__})") from err
     except ValueError as err:
         raise SmardConnectionError(
-            "SMARD.de hat keine gültigen Daten geliefert."
-        ) from err
+            "SMARD.de hat keine gültigen Daten geliefert.") from err
 
 
-def index_url(filter_id: int, region: str, resolution: str) -> str:
-    """Adresse der Indexdatei einer Zeitreihe."""
-    return (f"{config.SMARD_API_URL}/{filter_id}/{region}/"
-            f"index_{resolution}.json")
-
-
-def chunk_url(filter_id: int, region: str, resolution: str,
-              timestamp: int) -> str:
-    """Adresse eines Wochenblocks."""
-    return (f"{config.SMARD_API_URL}/{filter_id}/{region}/"
-            f"{filter_id}_{region}_{resolution}_{timestamp}.json")
+def _url(filter_id: int, region: str, name: str) -> str:
+    """Adresse einer Datei unterhalb einer Zeitreihe."""
+    return f"{config.SMARD_API_URL}/{filter_id}/{region}/{name}.json"
 
 
 def available_weeks(filter_id: int, region: str, resolution: str,
                     start_year: int) -> list[int]:
-    """Startzeitpunkte (ms seit 1970, UTC) aller Wochen ab ``start_year``."""
-    index = fetch_json(index_url(filter_id, region, resolution))
+    """Wochenbeginne (ms, UTC) ab ``start_year``, sortiert."""
+    index = fetch_json(_url(filter_id, region, f"index_{resolution}"))
     if index is None:
         return []
-    # Eine Woche vor Jahresbeginn mitnehmen, damit der 1. Januar
-    # vollständig ist, auch wenn die Woche schon im Dezember beginnt.
+    # Eine Woche Vorlauf, damit der 1. Januar vollständig ist
     first = datetime(start_year, 1, 1, tzinfo=timezone.utc)
     limit = int(first.timestamp() * 1000) - 7 * 24 * 3_600_000
     return sorted(ts for ts in index.get("timestamps", []) if ts >= limit)
 
 
-def load_week(filter_id: int, region: str, resolution: str,
-              timestamp: int, cache_dir: Path,
-              refresh: bool) -> tuple[list, bool]:
-    """Liefert einen Wochenblock aus dem Zwischenspeicher oder von SMARD."""
-    path = cache_dir / f"{filter_id}_{region}_{resolution}_{timestamp}.json"
+def load_week(filter_id: int, region: str, resolution: str, timestamp: int,
+              cache_dir: Path, refresh: bool) -> tuple[list, bool]:
+    """Wochenblock aus dem Cache oder von SMARD; zweiter Wert: geladen?"""
+    name = f"{filter_id}_{region}_{resolution}_{timestamp}"
+    path = cache_dir / f"{name}.json"
     if path.exists() and not refresh:
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle), False
-    data = fetch_json(chunk_url(filter_id, region, resolution, timestamp))
-    series = (data or {}).get("series", [])
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(series, handle)
+        return json.loads(path.read_text(encoding="utf-8")), False
+    data = fetch_json(_url(filter_id, region, name)) or {}
+    series = data.get("series", [])
+    path.write_text(json.dumps(series), encoding="utf-8")
     return series, True
 
 
 def _german(value: float) -> str:
     """1234.5 -> ``"1.234,50"`` (Zahlenformat des Downloadcenters)."""
-    return f"{value:,.2f}".replace(",", "#").replace(".", ",").replace(
-        "#", ".")
+    return (f"{value:,.2f}".replace(",", "#").replace(".", ",")
+            .replace("#", "."))
 
 
 def to_smard_frame(series: dict[str, pd.Series], unit: str,
                    step: timedelta) -> pd.DataFrame:
-    """Baut aus Zeitreihen eine Tabelle im Format des Downloadcenters."""
+    """Baut aus Zeitreihen (Index in ms) eine Downloadcenter-Tabelle."""
     values = pd.DataFrame(series).sort_index().dropna(how="all")
     start = pd.to_datetime(values.index, unit="ms", utc=True)
-    local = start.tz_convert(config.LOCAL_TIMEZONE)
-    end = (start + step).tz_convert(config.LOCAL_TIMEZONE)
     frame = pd.DataFrame({
-        "Datum von": local.strftime(config.DATE_FORMAT),
-        "Datum bis": end.strftime(config.DATE_FORMAT),
-    })
+        "Datum von": start.tz_convert(config.LOCAL_TIMEZONE)
+        .strftime(config.DATE_FORMAT),
+        "Datum bis": (start + step).tz_convert(config.LOCAL_TIMEZONE)
+        .strftime(config.DATE_FORMAT)})
     for name in values.columns:
-        column = values[name].to_numpy()
         frame[f"{name} [{unit}] Berechnete Auflösungen"] = [
             config.MISSING_VALUE if pd.isna(v) else _german(v)
-            for v in column
-        ]
+            for v in values[name].to_numpy()]
     return frame
 
 
 def write_csv(category: str, frame: pd.DataFrame, target: Path,
               suffix: str) -> Path:
-    """Schreibt eine Kategorie als CSV."""
-    prefix = config.SMARD_FILE_PREFIX[category]
-    first = pd.to_datetime(frame["Datum von"].iloc[0],
-                           format=config.DATE_FORMAT)
-    last = pd.to_datetime(frame["Datum von"].iloc[-1],
-                          format=config.DATE_FORMAT)
-    path = target / (f"{prefix}_{first:%Y%m%d%H%M}_{last:%Y%m%d%H%M}"
-                     f"_{suffix}.csv")
+    """Schreibt eine Kategorie als CSV mit Downloadcenter-Dateinamen."""
+    first, last = (pd.to_datetime(frame["Datum von"].iloc[i],
+                                  format=config.DATE_FORMAT) for i in (0, -1))
+    path = target / (f"{config.SMARD_FILE_PREFIX[category]}_"
+                     f"{first:%Y%m%d%H%M}_{last:%Y%m%d%H%M}_{suffix}.csv")
     frame.to_csv(path, sep=";", index=False, encoding="utf-8-sig")
     return path
 
@@ -168,7 +148,7 @@ def _swap_in(category: str, new: Path, target: Path) -> Path:
 
 
 def _plan(start_year: int) -> tuple[list[tuple], list[str]]:
-    """Ermittelt alle Wochenblöcke, die geladen werden müssen."""
+    """Alle zu ladenden Wochenblöcke und Zeitreihen ohne Daten."""
     tasks, missing = [], []
     for category, entries in config.SMARD_SERIES.items():
         resolution = config.SMARD_RESOLUTION[category]
@@ -185,35 +165,32 @@ def _plan(start_year: int) -> tuple[list[tuple], list[str]]:
 
 def update(target: Path | None = None, start_year: int | None = None,
            progress: Progress | None = None) -> UpdateResult:
-    """Aktualisiert die lokalen SMARD-Daten."""
+    """Aktualisiert die lokalen SMARD-Daten. Ist SMARD nicht erreichbar,
+    bleibt der bisherige Stand erhalten (``SmardConnectionError``)."""
     began = time.perf_counter()
     target = Path(target or config.SMARD_LIVE_DIR)
     cache = target / CACHE_DIR
     cache.mkdir(parents=True, exist_ok=True)
     tasks, missing = _plan(start_year or config.SMARD_START_YEAR)
     collected: dict[tuple[str, str], list] = {}
-    downloads = 0
+    result = UpdateResult(missing=missing)
     with ThreadPoolExecutor(max_workers=config.SMARD_WORKERS) as pool:
         futures = {pool.submit(load_week, *task[2:6], cache, task[6]): task
                    for task in tasks}
         for done, future in enumerate(as_completed(futures), start=1):
-            category, name = futures[future][:2]
             values, fetched = future.result()
-            collected.setdefault((category, name), []).extend(values)
-            downloads += fetched
+            collected.setdefault(futures[future][:2], []).extend(values)
+            result.downloads += fetched
             if progress:
                 progress(done, len(tasks))
 
-    result = UpdateResult(downloads=downloads, missing=missing)
     staging = target / STAGING_DIR
     staging.mkdir(exist_ok=True)
     written: dict[str, Path] = {}
     for category in config.SMARD_SERIES:
-        series = {
-            name: pd.Series(dict(pairs), dtype="float64")
-            for (cat, name), pairs in collected.items()
-            if cat == category and pairs
-        }
+        series = {name: pd.Series(dict(pairs), dtype="float64")
+                  for (cat, name), pairs in collected.items()
+                  if cat == category and pairs}
         if not series:
             continue
         step, suffix = STEPS[config.SMARD_RESOLUTION[category]]
@@ -223,41 +200,34 @@ def update(target: Path | None = None, start_year: int | None = None,
             result.last = pd.to_datetime(
                 max(max(s.dropna().index, default=0)
                     for s in series.values()), unit="ms", utc=True)
-    # Erst wenn alles fertig ist, wird auf einmal getauscht. So ist immer
-    # ein vollständiger Stand da, und die App lädt nur einmal neu.
+    # Erst ganz am Ende tauschen, damit immer ein vollständiger Stand da ist
     result.files = [_swap_in(category, path, target)
                     for category, path in written.items()]
     result.seconds = time.perf_counter() - began
-    _save_status(target, result)
-    logger.info("SMARD aktualisiert: %d Blöcke geladen, %d Dateien, "
-                "%.1f s", downloads, len(result.files), result.seconds)
+    status = {"updated": datetime.now(timezone.utc).isoformat(),
+              "last": result.last.isoformat() if result.last is not None
+              else None}
+    (target / STATUS_FILE).write_text(json.dumps(status), encoding="utf-8")
+    logger.info("SMARD aktualisiert: %d Blöcke, %d Dateien, %.1f s",
+                result.downloads, len(result.files), result.seconds)
     return result
-
-
-def _save_status(target: Path, result: UpdateResult) -> None:
-    status = {
-        "updated": datetime.now(timezone.utc).isoformat(),
-        "last": result.last.isoformat() if result.last is not None else None,
-    }
-    with open(target / STATUS_FILE, "w", encoding="utf-8") as handle:
-        json.dump(status, handle)
 
 
 def last_update(target: Path | None = None) -> datetime | None:
     """Zeitpunkt der letzten erfolgreichen Aktualisierung (UTC)."""
     path = Path(target or config.SMARD_LIVE_DIR) / STATUS_FILE
     try:
-        with open(path, encoding="utf-8") as handle:
-            return datetime.fromisoformat(json.load(handle)["updated"])
+        return datetime.fromisoformat(
+            json.loads(path.read_text(encoding="utf-8"))["updated"])
     except (OSError, ValueError, KeyError):
         return None
 
 
 def needs_update(target: Path | None = None,
                  interval: int | None = None) -> bool:
-    """``True``, wenn der letzte Abruf länger als ``interval`` s her ist."""
+    """``True``, wenn die letzte Aktualisierung zu lange her ist."""
     updated = last_update(target)
     if updated is None:
         return True
-    age = datetime.now(timezone.utc) - updated
-    return age.total_seconds() > (interval or config.SMARD_UPDATE_INTERVAL)
+    age = (datetime.now(timezone.utc) - updated).total_seconds()
+    return age > (interval or config.SMARD_UPDATE_INTERVAL)
